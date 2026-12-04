@@ -12,7 +12,7 @@ import java.security.SecureRandom
 import java.util.UUID
 
 class GraphiteHostTrust(val fingerprint:String):Exception("Подтвердите SSH-ключ сервера")
-data class GraphiteServerState(val installed:Boolean,val active:Boolean,val compatible:Boolean,val safeUpgrade:Boolean,val nativeAdmin:Boolean,val arch:String,val token:String,val pin:String,val mainPassword:String)
+data class GraphiteServerState(val installed:Boolean,val active:Boolean,val compatible:Boolean,val safeUpgrade:Boolean,val nativeAdmin:Boolean,val arch:String,val token:String,val pin:String,val mainPassword:String,val serverVk:Boolean=false)
 
 object GraphiteAdminBridge {
     private fun quote(s:String)="'"+s.replace("'","'\"'\"'")+"'"
@@ -60,7 +60,8 @@ object GraphiteAdminBridge {
         try {
             val script="""
 set -eu
-installed=false; active=false; compatible=false; native=false; safe=false
+installed=false; active=false; compatible=false; native=false; safe=false; servervk=false
+if [ -f /usr/local/lib/graphite-control/server.py ] && [ -f /usr/local/lib/graphite-control/graphite_vk.py ]; then grep -q 'server-vk-v1' /usr/local/lib/graphite-control/server.py && servervk=true || true; fi
 [ ! -f /usr/local/bin/wdtt-server ] || installed=true
 systemctl is-active --quiet wdtt.service && active=true || true
 [ ! -S /run/wdtt/admin.sock ] || native=true
@@ -78,10 +79,10 @@ token=''; pin=''; main=''
 if [ -f "${'$'}root/admin.crt" ]; then pin=sha256/${'$'}(openssl x509 -in "${'$'}root/admin.crt" -outform DER | openssl dgst -sha256 -binary | base64 -w0); fi
 if [ -f /etc/wdtt/main.password ]; then main=${'$'}(base64 -w0 /etc/wdtt/main.password)
 elif [ -f /etc/wdtt/passwords.json ] && command -v python3 >/dev/null; then main=${'$'}(python3 -c 'import json,base64;print(base64.b64encode(json.load(open("/etc/wdtt/passwords.json")).get("main_password","").encode()).decode())'); fi
-printf '{"installed":%s,"active":%s,"compatible":%s,"safe_upgrade":%s,"native":%s,"arch":"%s","token_b64":"%s","pin":"%s","main_b64":"%s"}' "${'$'}installed" "${'$'}active" "${'$'}compatible" "${'$'}safe" "${'$'}native" "${'$'}(uname -m)" "${'$'}token" "${'$'}pin" "${'$'}main"
+printf '{"installed":%s,"active":%s,"compatible":%s,"safe_upgrade":%s,"native":%s,"arch":"%s","token_b64":"%s","pin":"%s","main_b64":"%s","server_vk":%s}' "${'$'}installed" "${'$'}active" "${'$'}compatible" "${'$'}safe" "${'$'}native" "${'$'}(uname -m)" "${'$'}token" "${'$'}pin" "${'$'}main" "${'$'}servervk"
 """.trimIndent()
             val o=JSONObject(exec(s,"bash -c ${quote(script)}"))
-            GraphiteServerState(o.optBoolean("installed"),o.optBoolean("active"),o.optBoolean("compatible"),o.optBoolean("safe_upgrade"),o.optBoolean("native"),o.optString("arch"),String(android.util.Base64.decode(o.optString("token_b64"),android.util.Base64.DEFAULT)).trim(),o.optString("pin"),String(android.util.Base64.decode(o.optString("main_b64"),android.util.Base64.DEFAULT)).trim())
+            GraphiteServerState(o.optBoolean("installed"),o.optBoolean("active"),o.optBoolean("compatible"),o.optBoolean("safe_upgrade"),o.optBoolean("native"),o.optString("arch"),String(android.util.Base64.decode(o.optString("token_b64"),android.util.Base64.DEFAULT)).trim(),o.optString("pin"),String(android.util.Base64.decode(o.optString("main_b64"),android.util.Base64.DEFAULT)).trim(),o.optBoolean("server_vk"))
         }finally{s.disconnect()}
     }
     private suspend fun installControl(context:Context,server:ManagedServer,onProgress:(String)->Unit):ManagedServer {
@@ -92,7 +93,7 @@ printf '{"installed":%s,"active":%s,"compatible":%s,"safe_upgrade":%s,"native":%
             onProgress("Подключение админки без перезапуска VPN…")
             val channel=s.openChannel("sftp") as ChannelSftp
             try {channel.connect(15000)
-                for(name in listOf("graphite_gateway.py","install_graphite_control.sh")){context.assets.open(name).use{channel.put(it,"$stage/$name")};channel.chmod(384,"$stage/$name")}
+                for(name in listOf("graphite_gateway.py","graphite_vk.py","install_graphite_control.sh")){context.assets.open(name).use{channel.put(it,"$stage/$name")};channel.chmod(384,"$stage/$name")}
             }finally{channel.disconnect()}
             exec(s,"bash ${quote("$stage/install_graphite_control.sh")} ${quote("$stage/graphite_gateway.py")}",120000)
             val current=inspect(context,server)

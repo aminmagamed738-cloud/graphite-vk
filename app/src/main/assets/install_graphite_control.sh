@@ -7,6 +7,9 @@ umask 077
 command -v python3 >/dev/null
 command -v openssl >/dev/null
 [ -f "${1:-}" ] || { echo 'Gateway source missing'; exit 1; }
+broker_source="$(dirname "$1")/graphite_vk.py"
+[ -f "$broker_source" ] || { echo 'VK broker source missing'; exit 1; }
+python3 -m py_compile "$1" "$broker_source"
 if ss -H -ltn 'sport = :56002' | grep -q .; then
  systemctl is-active --quiet graphite-control.service || { echo 'TCP 56002 is occupied by another service'; exit 1; }
 fi
@@ -20,6 +23,7 @@ chmod 600 /etc/graphite-control/admin.*
 python3 -m py_compile "$1"
 # Keep one previous control-plane binary; the VPN itself is not changed.
 [ ! -f /usr/local/lib/graphite-control/server.py ] || cp -a /usr/local/lib/graphite-control/server.py /usr/local/lib/graphite-control/server.py.previous
+install -m 600 "$broker_source" /usr/local/lib/graphite-control/graphite_vk.py
 install -m 600 "$1" /usr/local/lib/graphite-control/server.py
 cat > /etc/systemd/system/graphite-control.service <<'UNIT'
 [Unit]

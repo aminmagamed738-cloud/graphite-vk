@@ -40,7 +40,7 @@ fun GraphiteSubscriptionDialog(onDismiss:()->Unit) {
     AlertDialog(onDismissRequest={if(!busy)onDismiss()},icon={Icon(Icons.Outlined.Link,null)},title={Text("Ваша подписка")},text={Column(verticalArrangement=Arrangement.spacedBy(12.dp)){
         Text("Вставьте ссылку, которую выдал администратор. SSH-доступ и пароль сервера не нужны.")
         OutlinedTextField(link,{link=it},label={Text("Ссылка подписки")},modifier=Modifier.fillMaxWidth(),maxLines=4,enabled=!busy)
-        Text("Аккаунт VK подключается на официальной странице. Пароль VK администратору не передаётся.",style=MaterialTheme.typography.bodySmall)
+        Text("VK и звонками управляет сервер администратора. Вход VK на вашем устройстве не нужен.",style=MaterialTheme.typography.bodySmall)
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
     }},confirmButton={Button(enabled=!busy&&link.isNotBlank(),onClick={busy=true;scope.launch{val r=GraphiteSubscriptions.import(ctx,link);busy=false;r.onSuccess{onDismiss()}.onFailure{error=it.message?:"Не удалось импортировать"}}}){Text(if(busy)"Импорт…" else "Подключить")}},dismissButton={TextButton(enabled=!busy,onClick=onDismiss){Text("Позже")}})
@@ -53,6 +53,9 @@ fun GraphiteAdminPage() {
     var selected by remember{mutableStateOf<ManagedServer?>(null)}
     var wizard by remember{mutableStateOf(false)};var inspected by remember{mutableStateOf<GraphiteServerState?>(null)}
     var busy by remember{mutableStateOf(false)};var status by remember{mutableStateOf("")};var error by remember{mutableStateOf("")}
+    var vkSaved by remember{mutableStateOf(false)}
+    var vkBusy by remember{mutableStateOf(false)}
+    var vkStatus by remember{mutableStateOf("")}
     var entries by remember{mutableStateOf<List<AdminApiClient.AdminPassword>>(emptyList())}
     var editing by remember{mutableStateOf<AdminApiClient.AdminPassword?>(null)};var create by remember{mutableStateOf(false)}
     fun refresh(server:ManagedServer) {busy=true;error="";scope.launch{
@@ -66,7 +69,15 @@ fun GraphiteAdminPage() {
     LaunchedEffect(servers){
         selected=servers.firstOrNull{it.id==selected?.id}?:servers.firstOrNull()
     }
-    LaunchedEffect(selected?.id,selected?.adminApiToken){selected?.takeIf{it.adminApiToken.isNotBlank()&&it.adminCertPin.isNotBlank()}?.let{refresh(it)}}
+    LaunchedEffect(selected?.id,selected?.adminApiToken){
+        vkSaved=false;vkStatus=""
+        selected?.takeIf{it.adminApiToken.isNotBlank()&&it.adminCertPin.isNotBlank()}?.let{
+            refresh(it)
+            try{vkSaved=GraphiteServerVkAdmin.status(it)}
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){vkStatus=e.message?:"Не удалось проверить VK на сервере"}
+        }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=24.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         Text("Админка",style=MaterialTheme.typography.headlineLarge)
         Text("Свой сервер. Личные подписки. Разные лимиты.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -80,6 +91,25 @@ fun GraphiteAdminPage() {
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         val server=selected
         if(server!=null&&server.adminApiToken.isNotBlank()&&server.adminCertPin.isNotBlank()) {
+            Surface(shape=RoundedCornerShape(20.dp),color=MaterialTheme.colorScheme.surface){
+                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    Text("VK на сервере",style=MaterialTheme.typography.titleMedium)
+                    Text(if(vkSaved)"Сессия сохранена на VPS. Пользователям вход VK не нужен." else "Один вход администратора — подключения для пользователей.")
+                    Text("Официальный вход открывается здесь. Сессия передаётся только вашему серверу и хранится там, а не в подписках пользователей.",style=MaterialTheme.typography.bodySmall)
+                    if(vkStatus.isNotBlank())Text(vkStatus,style=MaterialTheme.typography.bodyMedium)
+                    Button(enabled=!vkBusy&&!busy,onClick={
+                        vkBusy=true;vkStatus=""
+                        scope.launch{try{
+                            GraphiteServerVkAdmin.saveSession(ctx,server)
+                            vkSaved=true;vkStatus="Авторизация сохранена на сервере"
+                        }catch(e:CancellationException){throw e}
+                        catch(e:Exception){vkStatus=e.message?:"Не удалось сохранить вход VK"}
+                        finally{vkBusy=false}}
+                    },modifier=Modifier.fillMaxWidth()){
+                        Text(if(vkBusy)"Подтверждение…" else if(vkSaved)"Обновить вход VK на VPS" else "Войти VK и сохранить на VPS")
+                    }
+                }
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 Button(enabled=!busy,onClick={create=true},modifier=Modifier.weight(1f)){Icon(Icons.Outlined.PersonAdd,null);Spacer(Modifier.width(8.dp));Text("Пользователь")}
                 OutlinedButton(enabled=!busy,onClick={refresh(server)}){Icon(Icons.Outlined.Refresh,"Обновить список")}
@@ -109,8 +139,8 @@ private fun GraphiteServerWizard(existing:ManagedServer?,onDismiss:()->Unit,onCo
     var trust by remember{mutableStateOf<String?>(null)};var confirmUpgrade by remember{mutableStateOf(false)};var upgradeText by remember{mutableStateOf("")}
     fun server()=ManagedServer(existing?.id?:UUID.randomUUID().toString(),"Graphite · $host",host.trim(),login.trim(),password.ifBlank{existing?.sshPassword.orEmpty()},false,"","","",port,"1.1.1.1","1.0.0.1",existing?.adminPassword.orEmpty(),existing?.adminApiToken.orEmpty(),existing?.adminCertPin.orEmpty())
     fun check() {busy=true;error="";scope.launch{try{val s=server();val r=GraphiteAdminBridge.inspect(ctx,s);info=r
-        if(r.compatible&&r.active&&r.token.isNotBlank()&&r.pin.isNotBlank())onConnected(s.copy(adminApiToken=r.token,adminCertPin=r.pin,adminPassword=r.mainPassword))
-        else status=if(r.nativeAdmin)"WDTT уже работает. Подключим админку без замены сервера и перезапуска VPN." else if(r.installed&&!r.safeUpgrade)"Найден нестандартный WDTT. Автообновление заблокировано, чтобы не повредить работающий VPN. Нужна отдельная миграция." else if(r.installed)"WDTT найден. Для подписок нужна совместимая серверная версия." else "Graphite не установлен. Можно установить автоматически."
+        if(r.compatible&&r.active&&(r.serverVk||r.nativeAdmin)&&r.token.isNotBlank()&&r.pin.isNotBlank())onConnected(s.copy(adminApiToken=r.token,adminCertPin=r.pin,adminPassword=r.mainPassword))
+        else status=if(r.nativeAdmin)"WDTT уже работает. Подключим или обновим управление VK без замены сервера и перезапуска VPN." else if(r.installed&&!r.safeUpgrade)"Найден нестандартный WDTT. Автообновление заблокировано, чтобы не повредить работающий VPN. Нужна отдельная миграция." else if(r.installed)"WDTT найден. Для подписок нужна совместимая серверная версия." else "Graphite не установлен. Можно установить автоматически."
     }catch(e:GraphiteHostTrust){trust=e.fingerprint}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Не удалось проверить сервер"}finally{busy=false}}}
     fun install(confirmed:Boolean) {busy=true;error="";scope.launch{try{val s=GraphiteAdminBridge.install(ctx,server(),confirmed){step->scope.launch{status=step}};onConnected(s)}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Установка не завершена"}finally{busy=false}}}
     AlertDialog(onDismissRequest={if(!busy)onDismiss()},title={Text("Свой VPS")},text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -144,13 +174,13 @@ private fun GraphiteAccessDialog(server:ManagedServer,entry:AdminApiClient.Admin
         Text("Больше звонков не гарантирует большую скорость: влияют сеть, VK и нагрузка VPS.",style=MaterialTheme.typography.bodySmall)
         OutlinedTextField(devices,{devices=it.filter(Char::isDigit)},label={Text("Устройств · 1–10")},singleLine=true,enabled=!busy)
         if(entry==null)OutlinedTextField(days,{days=it.filter(Char::isDigit)},label={Text("Срок, дней · 1–365")},singleLine=true,enabled=!busy)
-        if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("Вход VK и подготовка звонков…",style=MaterialTheme.typography.bodySmall)}
+        if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());Text("Сервер подготавливает звонки…",style=MaterialTheme.typography.bodySmall)}
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
     }},confirmButton={Button(enabled=!busy&&devices.toIntOrNull() in 1..10&&days.toIntOrNull() in 1..365,onClick={busy=true;error="";scope.launch{
         try {
             val existing=entry?.vkHash.orEmpty().split(',').map{it.trim()}.filter{it.isNotBlank()}.take(calls.toInt())
             val need=calls.toInt()-existing.size
-            val fresh=if(need>0){VkAccountSetup.enableAndLogin(ctx).getOrThrow();VkCallHashGenerator.generateHashes(ctx,need).getOrThrow()}else emptyList()
+            val fresh=GraphiteServerVkAdmin.createCalls(server,need)
             val hashes=(existing+fresh).take(calls.toInt()).joinToString(",")
             GraphiteAdminApi.save(server,entry?.password,label,hashes,calls.toInt(),workers.toInt(),devices.toInt(),days.toInt()).getOrThrow()
             onSaved()
@@ -170,7 +200,7 @@ object GraphiteAdminApi {
             val host=if(server.ip.contains(':'))"[${server.ip}]" else server.ip
             val endpoint=if(password==null)"/admin/passwords" else "/admin/passwords/update"
             val request=okhttp3.Request.Builder().url("https://$host:56002$endpoint").header("Authorization","Bearer ${server.adminApiToken}").post(form.build()).build()
-            GraphiteHttps.client(server.adminCertPin).newCall(request).execute().use{require(it.isSuccessful){"Сервер не сохранил изменения: HTTP ${it.code}"}}
+            GraphiteHttps.client(server.adminCertPin).newCall(request).awaitGraphiteResponse().use{require(it.isSuccessful){"Сервер не сохранил изменения: HTTP ${it.code}"}}
         }
     }
 }

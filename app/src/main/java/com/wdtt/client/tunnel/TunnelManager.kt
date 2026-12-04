@@ -661,9 +661,12 @@ object TunnelManager {
                         setConnectionPipelineCurrent(ConnectionStep.VK)
                         endedVkHashes.value = emptyList()
                         val credsByHash = try {
-                            VkAuthWebViewManager.authenticateAll(appContext, hashList)
+                            if(GraphiteConfig.get(appContext).role.value=="user") {
+                                GraphiteServerTurn.credentials(appContext,hashList)
+                            } else VkAuthWebViewManager.authenticateAll(appContext, hashList)
                         } finally {
-                            endedVkHashes.value = hashList.filter { VkCallLiveness.isConfirmedEnded(it) }
+                            endedVkHashes.value = if(GraphiteConfig.get(appContext).role.value=="user")emptyList()
+                                else hashList.filter { VkCallLiveness.isConfirmedEnded(it) }
                         }
                         // Недоступные звонки пропущены — Go-клиент получает только
                         // живые ссылки, и потоки считаются по ним.
@@ -1997,7 +2000,10 @@ object TunnelManager {
         try {
             // Посреди сессии окно входа открываем только без сессии VK: с ней
             // сбой — это сам звонок, и остальные ссылки продолжают работать.
-            val result = VkAuthWebViewManager.authenticate(
+            val result = if(GraphiteConfig.get(ctx).role.value=="user") {
+                Result.success(GraphiteServerTurn.credentials(ctx,listOf(hash),force=true)[hash]
+                    ?:error("Администратору нужно обновить параметры подписки"))
+            } else VkAuthWebViewManager.authenticate(
                 ctx,
                 hash,
                 allowInteractive = !VkAuthWebViewManager.hasVkSessionCookie()
@@ -2009,7 +2015,8 @@ object TunnelManager {
             }
             writeTurnCreds(hash, creds)
             updateLog("vk_auth_refresh_ok", "[VK Auth] TURN обновлены", 5, false)
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
             writeTurnCredsError()
             updateLog("vk_auth_refresh_fail", "VK auth: ${e.message}", 99, true)
         }

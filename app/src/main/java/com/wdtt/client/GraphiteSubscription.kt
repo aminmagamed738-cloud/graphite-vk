@@ -49,6 +49,10 @@ object GraphiteHttps {
         val key=pin.orEmpty()
         return clients.getOrPut(key){buildClient(pin)}
     }
+    @Synchronized
+    fun brokerClient(pin:String):OkHttpClient=clients.getOrPut("broker:"+pin){
+        buildClient(pin).newBuilder().readTimeout(120,TimeUnit.SECONDS).callTimeout(150,TimeUnit.SECONDS).build()
+    }
     private fun buildClient(pin:String?):OkHttpClient {
         val builder=OkHttpClient.Builder().connectTimeout(15,TimeUnit.SECONDS).readTimeout(25,TimeUnit.SECONDS)
             .callTimeout(35,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false)

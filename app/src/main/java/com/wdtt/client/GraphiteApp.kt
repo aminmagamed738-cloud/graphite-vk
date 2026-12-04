@@ -198,6 +198,7 @@ private fun TunnelPage(store:SettingsStore,onSetup:()->Unit) {
     var callBusy by remember{mutableStateOf(false)}
     val cfg=remember{GraphiteConfig.get(ctx)}
     val callLimit by cfg.calls.collectAsStateWithLifecycle()
+    val role by cfg.role.collectAsStateWithLifecycle()
     val status=when{reconnecting->"Восстановление";connecting->"Подключение";running->"VPN включён";else->"VPN выключен"}
     val stateColor=if(running)Color(0xFF9DE6C1) else if(connecting||reconnecting)Color(0xFFFFD38A) else Color(0xFFC6CBD3)
     val transition=rememberInfiniteTransition(label="silver")
@@ -224,9 +225,13 @@ private fun TunnelPage(store:SettingsStore,onSetup:()->Unit) {
                             commandMutex.withLock {
                                 if(running||connecting||reconnecting) TunnelControl.stop(ctx)
                                 else {
-                                    VkAccountSetup.enableAndLogin(ctx).getOrThrow()
-                                    GraphiteCallPool.ensure(ctx).getOrThrow()
-                                    loggedIn=VkAuthWebViewManager.hasVkSessionCookie()
+                                    if(role=="user") {
+                                        GraphiteServerTurn.prepareStart(ctx)
+                                    } else {
+                                        VkAccountSetup.enableAndLogin(ctx).getOrThrow()
+                                        GraphiteCallPool.ensure(ctx).getOrThrow()
+                                        loggedIn=VkAuthWebViewManager.hasVkSessionCookie()
+                                    }
                                     val attempt=currentCoroutineContext()[Job]
                                     ensureActive()
                                     MainActivity.currentActivity?.prepareVpnThen{
@@ -247,12 +252,12 @@ private fun TunnelPage(store:SettingsStore,onSetup:()->Unit) {
         Spacer(Modifier.height(16.dp))
         Text(if(running)"●  ВКЛЮЧЁН · нажмите для отключения" else if(connecting||reconnecting)"Подключение · нажмите для отмены" else "Нажмите большую кнопку, чтобы включить",style=MaterialTheme.typography.bodyMedium,color=stateColor)
         Spacer(Modifier.height(28.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+        if(role=="admin")Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Metric("Транспорт","VK TURN",Modifier.weight(1f))
             Metric("Потоки",if(running)workers.toString() else "—",Modifier.weight(1f))
         }
         Spacer(Modifier.height(16.dp))
-        GraphitePanel {
+        if(role=="admin")GraphitePanel {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Icon(Icons.Outlined.AccountCircle,null,Modifier.size(32.dp))
                 Spacer(Modifier.width(12.dp))
@@ -407,7 +412,7 @@ private fun SettingsPage(store:SettingsStore,onLogs:()->Unit,onSetup:()->Unit) {
             HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
             SettingAction("Диагностика",Icons.Outlined.Terminal,onLogs)
         }
-        GraphitePanel {
+        if(mode=="admin")GraphitePanel {
             Text("Потоки на звонок",style=MaterialTheme.typography.titleMedium)
             Text(if(mode=="user")"Выдано: ${cfg.calls.value} звонков × ${cfg.workers.value} потоков" else "${workers.toInt()} · рекомендуется 4",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(value=workers,onValueChange={workers=it},valueRange=1f..8f,steps=6,enabled=!running&&mode!="user",onValueChangeFinished={scope.launch{store.saveVkAccountWorkersPerHash(workers.toInt())}})

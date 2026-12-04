@@ -1,0 +1,132 @@
+name: Publish verified Graphite 1.2.0 candidate
+on:
+  push:
+    branches: [feature/server-vk-1.2.0]
+    paths: [.github/workflows/publish-server120.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: graphite-server120
+  cancel-in-progress: false
+jobs:
+  publish-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify checksums, package, version, alignment and original certificate
+        shell: bash
+        env:
+          ARTIFACT_BASE: https://hoping-clinics-vocals-palm.trycloudflare.com
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          record_failure() {
+            rc=$?
+            if [ -f /tmp/verify120.log ]; then
+              tail -n 80 /tmp/verify120.log > /tmp/diagnostic120.txt
+              gh api --method PUT "repos/$GH_REPO/contents/docs/qa/1.2.0/publish-diagnostic-$GITHUB_RUN_ID.txt" -f message='Record public APK verification diagnostic' -f branch='feature/server-vk-1.2.0' -f content="$(base64 -w0 /tmp/diagnostic120.txt)" >/dev/null || true
+            fi
+            exit "$rc"
+          }
+          trap record_failure ERR
+          python3 -u - <<'PY' 2>&1 | tee /tmp/verify120.log
+          import os,json,pathlib,urllib.request,hashlib,subprocess,re,zipfile
+          manifest=json.loads(pathlib.Path('tooling/release120.json').read_text())
+          subprocess.check_call(['python3','-m','unittest','discover','-s','tests','-p','test_server_vk.py','-v'])
+          expected='4b3f9785e3be8908a0b29bd90810b5cdd1d4ff23431cd90cbde73cb0c141712c'
+          assert manifest['certificate_sha256']==expected
+          assert manifest['version']=='1.2.0' and manifest['versionCode']==5 and manifest['package']=='net.graphite.vk'
+          assert manifest['jvm_tests']>=41 and manifest['jvm_failures']==0 and manifest['jvm_errors']==0
+          tools=sorted(pathlib.Path(os.environ['ANDROID_HOME']).glob('build-tools/*/apksigner'))[-1].parent
+          output=pathlib.Path('release-assets');output.mkdir()
+          assert len(manifest['artifacts'])==4
+          for item in manifest['artifacts']:
+              name=item['name'];print('Verifying',name,flush=True)
+              assert re.fullmatch(r'Graphite-1\.2\.0-(arm64-v8a|armeabi-v7a|x86_64|universal)\.apk',name)
+              assert 0<item['bytes']<100*1024*1024
+              target=output/name
+              with urllib.request.urlopen(os.environ['ARTIFACT_BASE']+'/'+name,timeout=120) as src,target.open('wb') as dst:
+                  count=0
+                  while chunk:=src.read(1024*1024):
+                      count+=len(chunk);assert count<=item['bytes'];dst.write(chunk)
+              print('Downloaded',target.stat().st_size,'expected',item['bytes'],flush=True)
+              assert target.stat().st_size==item['bytes'],'Size mismatch'
+              actual=hashlib.sha256(target.read_bytes()).hexdigest();print('SHA256',actual,flush=True)
+              assert actual==item['sha256'],'Checksum mismatch'
+              signature=subprocess.check_output([str(tools/'apksigner'),'verify','--verbose','--print-certs',str(target)],text=True)
+              print(signature,flush=True)
+              digests=re.findall(r'^.*certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$',signature,re.M)
+              assert digests and {x.lower() for x in digests}=={expected},'Certificate mismatch'
+              assert re.search(r'^Number of signers:\s*1\s*$',signature,re.M),'Unexpected signer count'
+              info=subprocess.check_output([str(tools/'aapt'),'dump','badging',str(target)],text=True)
+              print(info.splitlines()[0],flush=True)
+              assert "package: name='net.graphite.vk' versionCode='5' versionName='1.2.0'" in info,'Package/version mismatch'
+              subprocess.check_call([str(tools/'zipalign'),'-c','-P','16','4',str(target)])
+              with zipfile.ZipFile(target) as archive:
+                  for name in ['graphite_gateway.py','graphite_vk.py','install_graphite_control.sh']:
+                      assert archive.read('assets/'+name)==pathlib.Path('app/src/main/assets',name).read_bytes(),name+' source mismatch'
+          (output/'SHA256SUMS.txt').write_text(''.join(x['sha256']+'  '+x['name']+'\n' for x in manifest['artifacts']))
+          PY
+      - name: Android 36 subscriber and administrator role smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          trap 'rc=$?; adb logcat -d -s AndroidRuntime:E > docs/qa/1.2.0/android-crash.txt 2>&1 || true; adb emu kill || true; exit "$rc"' EXIT
+          timeout 300 sdkmanager 'emulator' 'system-images;android-36;google_apis;x86_64' >/tmp/sdk120.log 2>&1
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force --name graphite120 --package 'system-images;android-36;google_apis;x86_64' --device pixel_2
+          sudo chmod 666 /dev/kvm
+          emulator -avd graphite120 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 2048 -cores 2 >/tmp/emulator120.log 2>&1 &
+          timeout 120 adb wait-for-device
+          timeout 240 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          python3 tooling/graphite_roles_smoke_120.py release-assets/Graphite-1.2.0-universal.apk 2>&1 | tee /tmp/ui120.log
+      - name: Preserve clean-emulator screenshots and role result
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import base64,json,os,pathlib,urllib.request,urllib.error
+          repo=os.environ['GH_REPO'];branch='feature/server-vk-1.2.0'
+          root=pathlib.Path('docs/qa/1.2.0')
+          for p in sorted(root.glob('*')):
+              if p.suffix!='.png' and p.name not in ['android-role-result.txt','failure-ui.txt','android-crash.txt']:continue
+              endpoint='https://api.github.com/repos/'+repo+'/contents/'+str(p)
+              headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}
+              data={'message':'Record clean Android role smoke '+p.name,'branch':branch,'content':base64.b64encode(p.read_bytes()).decode()}
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(endpoint+'?ref='+branch,headers=headers),timeout=30) as response:data['sha']=json.load(response)['sha']
+              except urllib.error.HTTPError as error:
+                  if error.code!=404:raise
+              with urllib.request.urlopen(urllib.request.Request(endpoint,headers=headers,data=json.dumps(data).encode(),method='PUT'),timeout=30) as response:assert response.status in (200,201)
+              print('Saved',p.name)
+          PY
+      - name: Publish prerelease only; never replace stable or existing assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.2.0 >/dev/null 2>&1; then
+            echo 'Version v1.2.0 already exists; refusing to replace signed artifacts.'
+            exit 1
+          fi
+          gh release create v1.2.0 --draft --prerelease --target "$GITHUB_SHA" --title 'Graphite 1.2.0 — серверный VK · предварительная' --notes-file RELEASE-NOTES-1.2.0.md
+          gh release upload v1.2.0 release-assets/*
+          gh release edit v1.2.0 --draft=false --prerelease --latest=false
